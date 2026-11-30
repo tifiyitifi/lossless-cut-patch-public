@@ -76,6 +76,8 @@ import { renameResultLocked, resolveRenameWorkRoot } from './features/patchExpor
 import { listFfmpegEncoders } from './features/patchExport/ffmpegEncoders.js';
 import { buildPatchFinishPreview } from './features/patchFinish/preview.js';
 import { createPatchFinishDeps, executePatchFinish } from './features/patchFinish/execute.js';
+// patch: the finish job can re-mux its kept cut results the way a merge does (features/patchMergeReady).
+import { normalizeClipForMerge } from './features/patchMergeReady/normalizeClip.js';
 import { getPatchInstallDir, resolvePatchProjectStores, canWriteDir } from './features/patchFinish/projectStores.js';
 import { getPatchWorkHistory, recordPatchWorkRoot } from './features/patchFinish/workHistory.js';
 import { listPatchWorkRoots } from './features/patchFinish/workRoots.js';
@@ -843,6 +845,7 @@ function createFinishDeps(workRoot: string | undefined, dirNames = getConfigured
     trashDir: async (dir) => {
       await shell.trashItem(dir);
     },
+    normalizeClip: normalizeClipForMerge,
     // patch: one log line per file the job moves or deletes, so a failed job can be read back.
     log: (message) => logger.info(message),
     dirNames,

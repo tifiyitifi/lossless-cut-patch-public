@@ -6,12 +6,13 @@ import type {
   PatchFinishNextChoice, PatchFinishPreview, PatchFinishReport, CutRenamePlanEntry,
 } from '../../../../common/features/patchFinish';
 import {
-  countCutResultsLeftInWorkArea, defaultPatchFinishFlow, getDefaultFinishSource, getFinishOptionProblems, getFinishWorkDirClearView, getPermanentDeleteCount, getPermanentDeleteSize, isPatchFinishBusyError,
+  countCutResultsLeftInWorkArea, defaultPatchFinishFlow, finishSummaryNoticeId, finishSummaryWarnings, getDefaultFinishSource, getFinishOptionProblems, getFinishWorkDirClearView, getPermanentDeleteCount, getPermanentDeleteSize, isPatchFinishBusyError,
   isPatchFinishFilesInUseError, isSamePath, listPreviewResultPaths, listSummaryPaths, parsePatchFinishCutOptions, parsePatchFinishMergeOptions, patchFinishDialogRequestChannel,
   pickSummaryFolder, planFinishFailureOutcome, resolveFinishWindowKind, resolveFinishWindowMode, resolveReadOnlySourceArea, resolveSourceChoice, splitClipsByExportSelection, withFinishFlowSource, withProjectChoiceOnOpen,
 } from '../../../../common/features/patchFinish';
 import { isFileLockError } from '../../../../common/features/patchPlayer';
-import { patchNoticeFinishSummary, shouldShowFinishSummaryNotice } from '../../../../common/features/patchNotice';
+import { shouldShowFinishSummaryNotice } from '../../../../common/features/patchNotice';
+import type { PatchFinishSummaryNoticeId } from '../../../../common/features/patchNotice';
 
 import getSwal, { errorToast } from '../../swal';
 import { formatKeybinding } from '../../util';
@@ -23,11 +24,14 @@ import { doNotShowAgainBox, withConfirmKeys } from './swalDialogs';
 import withNonDestructiveDeny from './swalButtons';
 import formatMegabytes from './format';
 import { resolveFinishCutRename } from './resolveCutRenamePlan';
+import { getFinishWarningText } from './warningText';
 
 const { ipcRenderer } = window.require('electron');
 const { dirname } = window.require('node:path');
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+/** A clean finish summary closes itself after this long; hovering it pauses the timer. */
+const finishSummaryAutoCloseMs = 5000;
 
 /**
 What the dialog says when the job could not even run (a refusal, a lock, an unreadable work area).
@@ -295,6 +299,7 @@ export function usePatchFinish({
       options,
       ...rename,
       problems: getFinishOptionProblems({
+        flow: previous.flow,
         mode: preview.mode,
         options,
         preview,
@@ -477,6 +482,7 @@ export function usePatchFinish({
         options: nextOptions,
         ...rename,
         problems: getFinishOptionProblems({
+          flow: previous.flow,
           mode,
           options: nextOptions,
           preview: previous.preview,
@@ -494,18 +500,20 @@ export function usePatchFinish({
   */
   const skipConfirmLabel = useMemo(() => (skipConfirmKeys == null ? undefined : formatKeybinding(skipConfirmKeys, new Map())), [skipConfirmKeys]);
 
-  const showSummary = useCallback(async (report: PatchFinishReport, flow: PatchFinishFlow, keptClipCount = 0) => {
+  const showSummary = useCallback(async (report: PatchFinishReport, flow: PatchFinishFlow, noticeId: PatchFinishSummaryNoticeId, keptClipCount = 0) => {
     const escapeHtml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    // Whatever counts as a warning here is shown below and keeps the summary from being silenced.
+    // `Shift+F`'s `no-record` is not one (see `finishSummaryWarnings`): skipping an uncut source is
+    // the workflow's normal case.
+    const summaryWarnings = finishSummaryWarnings({ flow, warnings: report.warnings });
+    const isClean = report.ok && summaryWarnings.length === 0;
     const lines: string[] = [];
     if (report.moved.length > 0) lines.push(escapeHtml(t('Moved {{count}} file(s).', { count: report.moved.length })));
     if (keptClipCount > 0) lines.push(escapeHtml(t('{{count}} cut result(s) stay in the work area.', { count: keptClipCount })));
     if (report.deleted.length > 0) lines.push(escapeHtml(t('Deleted {{count}} file(s).', { count: report.deleted.length })));
     if (report.workDirTrashed != null) lines.push(escapeHtml(t('The empty work folder was moved to the recycle bin. No files were deleted.')));
-    if (report.warnings.includes('work-dir-not-clearable')) {
-      lines.push(escapeHtml(t('The work folder was left in place because it still contains files or folders that are not part of the work area.')));
-    } else if (report.warnings.includes('work-dir-trash-failed')) {
-      lines.push(escapeHtml(t('The empty work folder could not be moved to the recycle bin.')));
-    }
+    for (const warning of new Set(summaryWarnings)) lines.push(escapeHtml(getFinishWarningText(t, warning)));
+    if (summaryWarnings.length > 0) lines.push(escapeHtml(t('A job that reports a warning always shows its summary.')));
     if (report.failed.length > 0) {
       lines.push(escapeHtml(t('{{count}} file(s) could not be moved.', { count: report.failed.length })));
       // The reason says what to fix (a locked file, no permission); a partial job that only reports
@@ -519,10 +527,18 @@ export function usePatchFinish({
       }
     }
 
-    // A clean job may be silenced (the box starts ticked); a partial job or one with a warning is
-    // always reported, and offers no box.
-    const summaryBox = report.ok && report.warnings.length === 0
-      ? doNotShowAgainBox({ label: t('Do not show this again'), checked: true })
+    // A clean job may be silenced: the box starts unticked and writes the setting right away, so
+    // the choice also counts when the dialog closes on its own. A job with a warning has no box:
+    // its summary is always shown (see `shouldShowFinishSummaryNotice`).
+    const summaryBox = isClean && patchNotice != null
+      ? doNotShowAgainBox({
+        label: t('Do not show this again'),
+        checked: false,
+        onChange: (checked) => {
+          if (checked) patchNotice.suppress(noticeId);
+          else patchNotice.unsuppress(noticeId);
+        },
+      })
       : undefined;
     // `Shift+F` opened this step, so pressing it again on the summary means "yes" (the delete
     // confirmation accepts it too). The arrow keys and Enter keep moving between the buttons.
@@ -530,7 +546,7 @@ export function usePatchFinish({
       ? `<div style="margin-top:.7em;font-size:.85em;opacity:.75">${escapeHtml(t('Press {{keys}} to confirm directly; the arrow keys and Enter choose a button as usual.', { keys: skipConfirmLabel }))}</div>`
       : '';
     const showSummaryDialog = patchNotice == null
-      || shouldShowFinishSummaryNotice({ suppressed: patchNotice.suppressedNotices, ok: report.ok, hasWarnings: report.warnings.length > 0 });
+      || shouldShowFinishSummaryNotice({ suppressed: patchNotice.suppressedNotices, noticeId, ok: report.ok, hasWarnings: !isClean });
 
     // The real paths the job left behind: the report has the final names (a taken name already got
     // its ` (n)` suffix), so nothing here re-derives them from the preview. A click copies one, and
@@ -562,7 +578,7 @@ export function usePatchFinish({
 
     const result = showSummaryDialog
       ? await getSwal().Swal.fire(withConfirmKeys(withNonDestructiveDeny({
-        icon: report.ok ? 'success' : 'warning',
+        icon: isClean ? 'success' : 'warning',
         title: t(report.ok ? 'The job is finished' : 'The job is only partly finished'),
         html: lines.map((line) => `<div>${line}</div>`).join('') + pathListHtml + (summaryBox?.html ?? '') + confirmHint,
         confirmButtonText: t('OK'),
@@ -572,8 +588,18 @@ export function usePatchFinish({
         ...(copiesFromButton
           ? { showCancelButton: true, cancelButtonText: t('Copy the paths') }
           : (report.touchedDirs.length > 0 ? { showCancelButton: true, cancelButtonText: t('Open the folder') } : {})),
+        // A clean summary is a receipt, not a decision: it closes itself, so a batch run does not
+        // need a click per file. Hovering pauses the timer while the user reads or copies a path.
+        ...(isClean && { timer: finishSummaryAutoCloseMs, timerProgressBar: true }),
         didOpen: (popup: HTMLElement) => {
           summaryBox?.bind(popup);
+          if (isClean) {
+            popup.addEventListener('mouseenter', () => { getSwal().Swal.stopTimer(); });
+            popup.addEventListener('mouseleave', () => { getSwal().Swal.resumeTimer(); });
+            // The popup can appear under a pointer that is already there (the finish key was pressed
+            // with the mouse over the window): `mouseenter` would not fire then.
+            if (popup.matches(':hover')) getSwal().Swal.stopTimer();
+          }
           popup.querySelectorAll<HTMLElement>('[data-patch-summary-path]').forEach((element) => {
             element.addEventListener('click', () => {
               const entry = summaryPaths.shown[Number(element.dataset['patchSummaryPath'])];
@@ -583,11 +609,6 @@ export function usePatchFinish({
         },
       }), { includeSkipKey: true }))
       : undefined;
-    // The box only counts when the summary was acknowledged. Pressing it away (Esc) changes nothing.
-    if (summaryBox != null && patchNotice != null && result?.isConfirmed === true) {
-      if (summaryBox.isChecked()) patchNotice.suppress(patchNoticeFinishSummary);
-      else patchNotice.unsuppress(patchNoticeFinishSummary);
-    }
     // The job lists the folders it touched in move order, which starts with the source - on the
     // default choices that is `detached_src_media`, the folder of what is about to be deleted. Open
     // what was kept instead (see `pickSummaryFolder`).
@@ -639,7 +660,7 @@ export function usePatchFinish({
     // on the state the job would really use, so a second trigger (a key, a double click) cannot
     // start a job whose results the rule cannot name - it would move them under their old names.
     if (getFinishOptionProblems({
-      mode, options, preview, workDirClearable: workDirClear.clearable, cutRenameBlocked: renameProblem != null,
+      flow: current.flow, mode, options, preview, workDirClearable: workDirClear.clearable, cutRenameBlocked: renameProblem != null,
     }).length > 0) return;
 
     executingRef.current = true;
@@ -699,6 +720,7 @@ export function usePatchFinish({
         workRoot,
         ...((projectFilePath != null) && { projectFilePath }),
         mode,
+        flow: current.flow,
         options,
         // patch: the names rendered for this attempt (the retry must move the remaining results to
         // the names the first attempt planned, see `resolveCutRename`).
@@ -749,7 +771,12 @@ export function usePatchFinish({
 
       setState(undefined);
 
-      await showSummary(report, current.flow, countCutResultsLeftInWorkArea({ mode, options, preview }));
+      await showSummary(
+        report,
+        current.flow,
+        finishSummaryNoticeId({ flow: current.flow, mode: mode === 'merge' ? 'merge' : 'cut' }),
+        countCutResultsLeftInWorkArea({ mode, options, preview }),
+      );
       onJobFinished({ previousSourcePath: filePath, report, next: options.next, playerReleased: playerReleasedRef.current });
     } catch (err) {
       console.error('Failed to finish the job', err);

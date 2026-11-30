@@ -13,6 +13,7 @@ export * from './paths.js';
 export * from './plan.js';
 export * from './presets.js';
 export type * from './preview.js';
+export * from './summaryNotice.js';
 export * from './summaryPaths.js';
 export * from './unselected.js';
 export * from './workDirClear.js';

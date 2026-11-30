@@ -2,9 +2,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  isNoticeSuppressed, patchNoticeExportFinished, patchNoticeFinishSummary, patchNoticeIds, shouldShowExportFinishedNotice,
-  shouldShowFinishSummaryNotice, suppressNotice, unsuppressNotice,
+  isNoticeSuppressed, migrateSuppressedNotices, patchNoticeExportFinished, patchNoticeFinishSummaryCut, patchNoticeFinishSummaryMerge, patchNoticeFinishSummarySkip,
+  patchNoticeIds, shouldShowExportFinishedNotice, shouldShowFinishSummaryNotice, suppressNotice, unsuppressNotice,
 } from './notices.js';
+
+const finishSummaryIds = [patchNoticeFinishSummaryCut, patchNoticeFinishSummaryMerge, patchNoticeFinishSummarySkip] as const;
 
 describe('the notice registry', () => {
   it('has unique ids', () => {
@@ -15,8 +17,8 @@ describe('the notice registry', () => {
     expect(patchNoticeIds).toContain(patchNoticeExportFinished);
   });
 
-  it('lists the finish summary', () => {
-    expect(patchNoticeIds).toContain(patchNoticeFinishSummary);
+  it('lists the three finish summaries', () => {
+    for (const id of finishSummaryIds) expect(patchNoticeIds).toContain(id);
   });
 });
 
@@ -79,23 +81,61 @@ describe('shouldShowExportFinishedNotice', () => {
 });
 
 describe('shouldShowFinishSummaryNotice', () => {
-  it('shows the summary the first time', () => {
-    expect(shouldShowFinishSummaryNotice({ suppressed: [], ok: true, hasWarnings: false })).toBe(true);
+  for (const noticeId of finishSummaryIds) {
+    it(`shows the ${noticeId} summary the first time`, () => {
+      expect(shouldShowFinishSummaryNotice({ suppressed: [], noticeId, ok: true, hasWarnings: false })).toBe(true);
+    });
+
+    it(`hides the ${noticeId} summary once it is silenced`, () => {
+      expect(shouldShowFinishSummaryNotice({ suppressed: [noticeId], noticeId, ok: true, hasWarnings: false })).toBe(false);
+    });
+
+    it(`always reports a job that only partly finished (${noticeId})`, () => {
+      expect(shouldShowFinishSummaryNotice({ suppressed: [noticeId], noticeId, ok: false, hasWarnings: false })).toBe(true);
+    });
+
+    it(`always reports a job with a warning (${noticeId})`, () => {
+      expect(shouldShowFinishSummaryNotice({ suppressed: [noticeId], noticeId, ok: true, hasWarnings: true })).toBe(true);
+    });
+  }
+
+  it('keeps the three summaries apart', () => {
+    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeFinishSummaryCut], noticeId: patchNoticeFinishSummaryMerge, ok: true, hasWarnings: false })).toBe(true);
+    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeFinishSummaryMerge], noticeId: patchNoticeFinishSummarySkip, ok: true, hasWarnings: false })).toBe(true);
+    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeFinishSummarySkip], noticeId: patchNoticeFinishSummaryCut, ok: true, hasWarnings: false })).toBe(true);
   });
 
-  it('hides a clean summary once it is silenced', () => {
-    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeFinishSummary], ok: true, hasWarnings: false })).toBe(false);
+  it('keeps the finish summaries apart from the export notice', () => {
+    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeExportFinished], noticeId: patchNoticeFinishSummaryCut, ok: true, hasWarnings: false })).toBe(true);
+  });
+});
+
+describe('migrateSuppressedNotices', () => {
+  it('expands the old single id into the three current ones', () => {
+    expect(migrateSuppressedNotices(['finishSummary'])).toStrictEqual({ ids: [...finishSummaryIds], changed: true });
   });
 
-  it('always reports a job that only partly finished', () => {
-    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeFinishSummary], ok: false, hasWarnings: false })).toBe(true);
+  it('keeps the other notices', () => {
+    expect(migrateSuppressedNotices(['exportFinished', 'finishSummary', 'other']))
+      .toStrictEqual({ ids: ['exportFinished', ...finishSummaryIds, 'other'], changed: true });
   });
 
-  it('always reports a job with a warning', () => {
-    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeFinishSummary], ok: true, hasWarnings: true })).toBe(true);
+  it('does not add an id that is already there', () => {
+    expect(migrateSuppressedNotices(['finishSummary', patchNoticeFinishSummaryCut]))
+      .toStrictEqual({ ids: [...finishSummaryIds], changed: true });
   });
 
-  it('keeps the two notices apart', () => {
-    expect(shouldShowFinishSummaryNotice({ suppressed: [patchNoticeExportFinished], ok: true, hasWarnings: false })).toBe(true);
+  it('leaves a list without the old id alone', () => {
+    const list = [patchNoticeFinishSummarySkip, 'other'];
+    expect(migrateSuppressedNotices(list)).toStrictEqual({ ids: list, changed: false });
+  });
+
+  it('ignores a value that is not a list', () => {
+    expect(migrateSuppressedNotices(undefined)).toStrictEqual({ ids: [], changed: false });
+    expect(migrateSuppressedNotices('finishSummary')).toStrictEqual({ ids: [], changed: false });
+  });
+
+  it('drops entries that are not strings', () => {
+    expect(migrateSuppressedNotices(['exportFinished', 1, null]).ids).toStrictEqual(['exportFinished']);
   });
 });

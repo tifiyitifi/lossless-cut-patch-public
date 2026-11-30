@@ -43,6 +43,11 @@ export interface PatchFinishExecuteDeps {
   scanWorkDir: (dir: string) => Promise<PatchWorkDirEntry[]>;
   /** Move a whole directory to the OS recycle bin. Never falls back to a permanent delete. */
   trashDir: (dir: string) => Promise<void>;
+  /**
+  Re-mux one kept cut result the way a merge does (fork-owned). Injected so the tests can assert
+  when it runs without starting ffmpeg; the main process passes `features/patchMergeReady`.
+  */
+  normalizeClip: (path: string) => Promise<void>;
   /** Translates the comment lines of a rewritten project file (injected so tests stay offline). */
   translate: LlcTranslate;
   /**
@@ -361,7 +366,7 @@ export async function executePatchFinish({ params, preview, deps, now = new Date
     ? parsePatchFinishMergeOptions(params.options)
     : (params.mode === 'discard' ? parsePatchFinishDiscardOptions(params.options) : parsePatchFinishCutOptions(params.options));
 
-  const steps = buildFinishSteps({ mode: params.mode, options, preview });
+  const steps = buildFinishSteps({ flow: params.flow, mode: params.mode, options, preview });
 
   // patch: the caller rebuilds this preview right before the job (after closing this instance's
   // results windows), so `filesInUse` is the state at execution time. The job only touches some of
@@ -593,6 +598,23 @@ export async function executePatchFinish({ params, preview, deps, now = new Date
           }
           break;
         }
+        case 'normalize-clips': {
+          // Re-mux before the move, so the file that leaves the work area is the merge-ready one.
+          // A failure stops the job like a failed move: the clip stays as it is and a retry can run
+          // the same step again.
+          for (const clip of stepClips(step.clipPaths)) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await deps.normalizeClip(clip.path);
+              deps.log?.(`patch finish: made ${clip.path} merge-ready`);
+            } catch (err) {
+              fail(clip.path, err);
+              stopped = true;
+              break;
+            }
+          }
+          break;
+        }
         case 'move-clips': {
           const targetDir = clipsTargetDir({ target: step.target, preview, dirs });
           // patch: the finish step renames the results on the way out (`cutRename`). Only a cut job
@@ -774,10 +796,12 @@ export async function executePatchFinish({ params, preview, deps, now = new Date
 }
 
 /** Real file-system implementation. */
-export function createPatchFinishDeps({ removeManifestRecord, scanWorkDir, trashDir, log, dirNames }: {
+export function createPatchFinishDeps({ removeManifestRecord, scanWorkDir, trashDir, normalizeClip, log, dirNames }: {
   removeManifestRecord: (sourcePath: string) => Promise<void>;
   scanWorkDir: (dir: string) => Promise<PatchWorkDirEntry[]>;
   trashDir: (dir: string) => Promise<void>;
+  /** The merge-ready re-mux (features/patchMergeReady). */
+  normalizeClip: (path: string) => Promise<void>;
   log?: ((message: string) => void) | undefined;
   /** The configured folder names (the cleanup gate checks the work area by name). */
   dirNames?: PatchDirNames | undefined;
@@ -810,6 +834,7 @@ export function createPatchFinishDeps({ removeManifestRecord, scanWorkDir, trash
     removeManifestRecord,
     scanWorkDir,
     trashDir,
+    normalizeClip,
     ...((log != null) && { log }),
     ...((dirNames != null) && { dirNames }),
     translate: (key, options) => (options == null ? i18nextT(key) : i18nextT(key, options)),

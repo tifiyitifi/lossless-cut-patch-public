@@ -142,6 +142,16 @@ export interface PatchFinishCutOptions {
   default: a cut-only job then ends with a readable name instead of the export's working title.
   */
   cutRename: PatchCutRenameOptions;
+  /**
+  Re-mux the kept cut results the way a merge does, so the merge dialog accepts them next to
+  already-merged results (fork-owned).
+
+  Off by default. A clip keeps every track it carries while this is off; turning it on drops data
+  tracks (GoPro telemetry, timecode) because the concat demuxer does not expose them. The source
+  video keeps them, and a clip can always be re-cut and merged later instead. See
+  `features/patchMergeReady`.
+  */
+  normalizeClipsForMerge: boolean;
 }
 
 /** How the cut results are renamed when the job moves them (fork-owned). */
@@ -204,6 +214,8 @@ export const defaultPatchFinishCutOptions: PatchFinishCutOptions = {
     rule: defaultFinishCutRenameRule,
     labelSeparator: defaultCutLabelSeparator,
   },
+  // Keep every track of a cut result unless the user asks for merge-ready re-muxing.
+  normalizeClipsForMerge: false,
 };
 
 export const defaultPatchFinishDiscardOptions: PatchFinishDiscardOptions = {
@@ -317,6 +329,8 @@ export function parsePatchFinishCutOptions(value: unknown): PatchFinishCutOption
     next,
     workDir: oneOf(value['workDir'], ['keep', 'clear'], defaultPatchFinishCutOptions.workDir),
     cutRename: parseCutRenameOptions(value['cutRename']),
+    // A stored object without the field was written before the option existed; the default is off.
+    normalizeClipsForMerge: value['normalizeClipsForMerge'] === true,
   };
 }
 

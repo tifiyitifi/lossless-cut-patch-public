@@ -8,7 +8,7 @@ import type {
   PatchFinishSourceChoice, PatchFinishWarning, PatchFinishWorkDirClearView, PatchFinishFailureKind,
 } from '../../../../common/features/patchFinish';
 import {
-  classifyFinishFailureReason, defaultSummaryPathLimit, getFinishDialogTitleVariant, getFinishPresetChoices, getFinishSourceChoices, getMergedTargetPath, getPathFileName,
+  classifyFinishFailureReason, defaultSummaryPathLimit, finishSummaryNoticeId, finishSummarySeverity, getFinishDialogTitleVariant, getFinishPresetChoices, getFinishSourceChoices, getMergedTargetPath, getPathFileName,
   getProjectDateSubdir, isMergedRebuildableFromClips, resolveProjectTargetDir, splitClipsByExportSelection,
 } from '../../../../common/features/patchFinish';
 import { resolveFinishPreset, resolvePresetOptions } from '../../../../common/features/patchFinish/presets';
@@ -22,9 +22,11 @@ import * as Dialog from '../../components/Dialog';
 import { showOpenDialog } from '../../dialogs';
 import getSwal from '../../swal';
 import { isModifierOnlyEvent, matchesKeyBinding } from '../patch/keyMatch';
+import { usePatchNotice } from '../patchNotice/PatchNoticeProvider';
 import { usePatchWork } from '../patchWork/PatchWorkProvider';
 import NameRuleEditor from '../patchNameRule/NameRuleEditor';
 import formatMegabytes from './format';
+import { getFinishWarningText } from './warningText';
 
 /**
 The finish dialog (fork-owned).
@@ -113,66 +115,9 @@ function PathLine({ path, size }: { path: string, size: number | undefined }) {
   );
 }
 
-function useWarningText(warning: PatchFinishWarning) {
-  const { t } = useTranslation();
-  switch (warning) {
-    case 'no-record': {
-      return t('The app does not track the results of this video, so only the source video can be moved.');
-    }
-    case 'source-missing': {
-      return t('The source video is no longer on disk.');
-    }
-    case 'source-unreadable': {
-      return t('The source video could not be read. Check that it is not locked by another app.');
-    }
-    case 'source-inside-work-area': {
-      return t('The source video is inside a work directory, so it is probably already finished. Open the folder and handle the files there.');
-    }
-    case 'merged-missing': {
-      return t('The merged result is no longer on disk.');
-    }
-    case 'merged-unreadable': {
-      return t('The merged result could not be read. Check that it is not locked by another app.');
-    }
-    case 'merged-stale': {
-      return t('The merged result does not contain the current cut results, so the cut results cannot be deleted.');
-    }
-    case 'clips-outside-work-area': {
-      return t('Some results are outside this work area. They are not touched.');
-    }
-    case 'clips-unreadable': {
-      return t('Some cut results could not be read, so they are left out of this job.');
-    }
-    case 'clips-missing': {
-      return t('Some cut results tracked by the export manifest are no longer at their recorded path, so they are left out of this job.');
-    }
-    case 'merged-outside-work-area': {
-      return t('The merged result is outside this work area, so it cannot be deleted here.');
-    }
-    case 'project-move-failed': {
-      return t('The project file could not be moved.');
-    }
-    case 'project-unreadable': {
-      return t('The project file exists but could not be read, so it is left where it is.');
-    }
-    case 'work-dir-unreadable': {
-      return t('The work directory could not be read, so it cannot be cleaned automatically.');
-    }
-    case 'work-dir-not-clearable': {
-      return t('The work folder was left in place because it still contains files or folders that are not part of the work area.');
-    }
-    case 'work-dir-trash-failed': {
-      return t('The empty work folder could not be moved to the recycle bin, so it was left in place.');
-    }
-    default: {
-      return warning;
-    }
-  }
-}
-
 function WarningLine({ warning }: { warning: PatchFinishWarning }) {
-  const text = useWarningText(warning);
-  return <div style={{ marginTop: '.25em' }}>{text}</div>;
+  const { t } = useTranslation();
+  return <div style={{ marginTop: '.25em' }}>{getFinishWarningText(t, warning)}</div>;
 }
 
 function useProblemText(problem: PatchFinishOptionProblem) {
@@ -437,9 +382,16 @@ export default function PatchFinishDialog({
 }: PatchFinishDialogProps) {
   const { t } = useTranslation();
   const patchWork = usePatchWork();
+  const patchNotice = usePatchNotice();
   const workDirName = patchWork?.dirNames.workDir ?? defaultPatchWorkDirName;
   const disabled = busy || loading || preview == null;
   const nowDate = new Date(now);
+  // The same notice the summary of this job will use: the dialog and the "do not show this again"
+  // box it leads to must edit one setting, and each of the three kinds of job has its own.
+  const summaryNoticeId = finishSummaryNoticeId({ flow, mode: mode === 'merge' ? 'merge' : 'cut' });
+  // A job that reports a warning always shows its summary; the checkbox below still edits the
+  // setting for clean jobs of this kind, but it cannot silence this one.
+  const summaryIsWarning = preview != null && finishSummarySeverity({ flow, warnings: preview.warnings }) === 'warning';
 
   // patch: the key that opened the dialog starts the job when it is pressed again, so the workflow
   // stays on one key (`Shift+E` twice) instead of switching to the mouse for the last step. Capture
@@ -602,6 +554,9 @@ export default function PatchFinishDialog({
       summaryLines.push(clipsTargetText({ t, mode, preview, mergeOptions, cutOptions }));
       if (mode === 'cut' && cutOptions?.cutRename.enabled === true && cutOptions.clips !== 'keep') {
         summaryLines.push(t('The cut results are renamed on the way, as shown above.'));
+      }
+      if (mode === 'cut' && flow === 'finish' && cutOptions?.normalizeClipsForMerge === true && cutOptions.clips !== 'keep') {
+        summaryLines.push(t('The cut results are re-muxed like a merge; data tracks (for example GoPro telemetry) are not kept.'));
       }
     }
     const deletesStale = mode === 'merge' ? mergeOptions?.deleteStaleClips : cutOptions?.deleteStaleClips;
@@ -863,6 +818,36 @@ export default function PatchFinishDialog({
                 })()}
               </Section>
 
+              {/* patch: make the kept cut results merge-ready (features/patchMergeReady). Off by
+                  default; the explanation is collapsed so the option does not look mandatory.
+                  Only the cut-result Shift+E job offers it: Shift+F skips cutting, and a merge job
+                  produces an already-merge-ready file. */}
+              {flow === 'finish' && mode === 'cut' && cutOptions != null && cutOptions.clips !== 'keep' && splitClipsByExportSelection(preview.clips, preview.selectedSegIds).selected.length > 0 && (
+                <Section title={t('Merge-ready cut results')}>
+                  <div style={{ display: 'flex', gap: '.45em', alignItems: 'flex-start' }}>
+                    <input
+                      id="finish-normalize-clips"
+                      type="checkbox"
+                      checked={cutOptions.normalizeClipsForMerge}
+                      disabled={disabled}
+                      onChange={(e) => onOptionsChange(mode, { ...cutOptions, normalizeClipsForMerge: e.target.checked })}
+                      style={{ marginTop: '.25em' }}
+                    />
+                    <label htmlFor="finish-normalize-clips" style={{ cursor: disabled ? 'default' : 'pointer' }}>
+                      {t('Re-mux the cut results so they merge cleanly with merged results')}
+                    </label>
+                  </div>
+                  <details style={{ marginTop: '.35em' }}>
+                    <summary style={{ cursor: 'pointer', fontSize: '.9em', color: 'var(--gray-11)' }}>
+                      {t('What this does (and when you can leave it off)')}
+                    </summary>
+                    <div style={{ marginTop: '.3em', fontSize: '.9em', color: 'var(--gray-11)', lineHeight: 1.4 }}>
+                      {t('Off by default, and leaving it off is a valid choice. The clips keep every track they carry (for example GoPro telemetry or timecode), but the Merge/concatenate files dialog may warn about a format mismatch when you mix them with merged results. You can ignore the warning and merge anyway. When you need a compatible file later, open just that clip and cut and merge the whole clip: that re-muxes it the same way. Turning this on re-muxes every kept clip like a merge: the mismatch warning disappears, but data tracks (for example GoPro telemetry) are not kept. The source video still has them.')}
+                    </div>
+                  </details>
+                </Section>
+              )}
+
               {/* patch: the cut results are renamed on the way out (`features/patchFinish/cutRename`).
                   The rule is the export's `{token}` syntax, so a name can be chosen here that the
                   cutting step never had to know - and a one-clip job (no merge) still ends with a
@@ -945,6 +930,37 @@ export default function PatchFinishDialog({
               <Section title={t('Afterwards')}>
                 <Option id="finish-next-next" name="finish-next" checked={options.next === 'next'} disabled={disabled} onSelect={() => onOptionsChange(mode, { ...options, next: 'next' })}>{t('Load the next source video from the list')}</Option>
                 <Option id="finish-next-none" name="finish-next" checked={options.next === 'none'} disabled={disabled} onSelect={() => onOptionsChange(mode, { ...options, next: 'none' })}>{t('Keep this video open')}</Option>
+
+                {/* patch: this is a setting, not a per-job option: it is written straight away and
+                    shared with the summary's "do not show this again" box (per kind of job). */}
+                {patchNotice != null && (
+                  <div style={{ marginTop: '.7em' }}>
+                    <div style={{ display: 'flex', gap: '.45em', alignItems: 'flex-start' }}>
+                      <input
+                        id="finish-show-summary"
+                        type="checkbox"
+                        checked={!patchNotice.isSuppressed(summaryNoticeId)}
+                        disabled={disabled}
+                        onChange={(e) => {
+                          if (e.target.checked) patchNotice.unsuppress(summaryNoticeId);
+                          else patchNotice.suppress(summaryNoticeId);
+                        }}
+                        style={{ marginTop: '.25em' }}
+                      />
+                      <label htmlFor="finish-show-summary" style={{ cursor: disabled ? 'default' : 'pointer' }}>
+                        {t('Show the finish summary')}
+                      </label>
+                    </div>
+                    <div style={{ fontSize: '.9em', color: 'var(--gray-11)', marginTop: '.2em', marginLeft: '1.5em' }}>
+                      {t('The summary shown after the finish job. A job that did not fully succeed is always reported.')}
+                    </div>
+                    {summaryIsWarning && (
+                      <div style={{ fontSize: '.9em', color: 'var(--amber-11)', marginTop: '.2em', marginLeft: '1.5em' }}>
+                        {t('A job that reports a warning always shows its summary.')}
+                      </div>
+                    )}
+                  </div>
+                )}
               </Section>
 
               <div style={{ marginTop: '.9em', padding: '.6em .7em', border: '1px solid var(--gray-6)', borderRadius: '.3em', background: 'var(--gray-2)', fontSize: '.9em' }}>

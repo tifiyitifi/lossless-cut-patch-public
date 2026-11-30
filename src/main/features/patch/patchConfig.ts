@@ -3,6 +3,7 @@ import Store from 'electron-store';
 import { migrateCutNameRule } from '../../../common/features/patchData/cutName.js';
 import { defaultPatchSettings } from '../../../common/features/patchData/settings.js';
 import type { PatchSettings } from '../../../common/features/patchData/settings.js';
+import { migrateSuppressedNotices } from '../../../common/features/patchNotice/notices.js';
 
 /** Dedicated store for patch-mode settings (separate from the upstream `config.json`). */
 let store: Store | undefined;
@@ -18,6 +19,14 @@ function migrateStoredSettings(target: Store) {
   const storedRule = target.get('cutNameRule');
   const migratedRule = migrateCutNameRule(storedRule);
   if (migratedRule !== storedRule) target.set('cutNameRule', migratedRule);
+
+  // patch: the one finish summary became three independent ones. Expand the old id so a user
+  // who silenced it keeps that choice for every kind of finish job.
+  const noticeMigration = migrateSuppressedNotices(target.get('suppressedNotices'));
+  if (noticeMigration.changed) {
+    if (noticeMigration.ids.length > 0) target.set('suppressedNotices', noticeMigration.ids);
+    else target.delete('suppressedNotices');
+  }
 }
 
 function getStore(): Store {

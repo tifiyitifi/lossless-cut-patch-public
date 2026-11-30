@@ -15,7 +15,7 @@ import Select from '../../components/Select';
 import Switch from '../../components/Switch';
 import { showOpenDialog } from '../../dialogs';
 import getSwal, { errorToast } from '../../swal';
-import { patchNoticeFinishSummary } from '../../../../common/features/patchNotice';
+import { patchNoticeFinishSummaryCut, patchNoticeFinishSummaryMerge, patchNoticeFinishSummarySkip } from '../../../../common/features/patchNotice';
 import { usePatchNotice } from '../patchNotice/PatchNoticeProvider';
 import { usePatchPrivacyLock } from '../patchPrivacyLock/PatchPrivacyLockProvider';
 
@@ -545,18 +545,30 @@ export default function PatchWorkSettingsDialog({ isShown, onHide, workRoot, wor
 
             {patchNotice != null && (
               <>
-                <div style={{ display: 'flex', gap: '.6em', alignItems: 'center', marginTop: '1em' }}>
-                  <Switch
-                    checked={!patchNotice.isSuppressed(patchNoticeFinishSummary)}
-                    onCheckedChange={(v) => {
-                      if (v) patchNotice.unsuppress(patchNoticeFinishSummary);
-                      else patchNotice.suppress(patchNoticeFinishSummary);
-                    }}
-                  />
+                <div style={{ display: 'flex', gap: '.6em', alignItems: 'center', marginTop: '1em', fontWeight: 'bold' }}>
                   <span>{t('Show the finish summary')}</span>
                 </div>
+                {([
+                  [patchNoticeFinishSummaryCut, t('Cut results')],
+                  [patchNoticeFinishSummaryMerge, t('Merged result')],
+                  [patchNoticeFinishSummarySkip, t('Skipped source')],
+                ] as const).map(([id, label]) => (
+                  <div key={id} style={{ display: 'flex', gap: '.6em', alignItems: 'center', marginTop: '.5em' }}>
+                    <Switch
+                      checked={!patchNotice.isSuppressed(id)}
+                      onCheckedChange={(v) => {
+                        if (v) patchNotice.unsuppress(id);
+                        else patchNotice.suppress(id);
+                      }}
+                    />
+                    <span>{label}</span>
+                  </div>
+                ))}
                 <div style={{ marginTop: '.4em', fontSize: '.9em', color: 'var(--gray-11)' }}>
                   {t('The summary shown after the finish job. A job that did not fully succeed is always reported.')}
+                </div>
+                <div style={{ marginTop: '.2em', fontSize: '.9em', color: 'var(--gray-11)' }}>
+                  {t('A job that reports a warning always shows its summary.')}
                 </div>
               </>
             )}

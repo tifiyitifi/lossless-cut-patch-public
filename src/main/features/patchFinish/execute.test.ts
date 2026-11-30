@@ -76,7 +76,7 @@ function makePreview({ files, source = sourcePath, clips = [clip1, clip2], merge
   };
 }
 
-function makeDeps({ files, failRename, failUnlink, caseInsensitive = false, workDirEntries, failTrash }: {
+function makeDeps({ files, failRename, failUnlink, caseInsensitive = false, workDirEntries, failTrash, failNormalize }: {
   files: Record<string, string>;
   failRename?: (from: string, to: string) => string | undefined;
   failUnlink?: (path: string) => string | undefined;
@@ -84,6 +84,7 @@ function makeDeps({ files, failRename, failUnlink, caseInsensitive = false, work
   /** Override the scan result (the default derives files from the in-memory store). */
   workDirEntries?: { path: string; kind: 'directory' | 'file' | 'other' }[];
   failTrash?: (path: string) => string | undefined;
+  failNormalize?: (path: string) => string | undefined;
 }) {
   const keyOf = (path: string) => {
     const normalized = normalizePath(path);
@@ -92,6 +93,7 @@ function makeDeps({ files, failRename, failUnlink, caseInsensitive = false, work
   const store = new Map(Object.entries(files).map(([path, content]) => [keyOf(path), content]));
   const removed: string[] = [];
   const trashed: string[] = [];
+  const normalized: string[] = [];
   const codeError = (code: string) => {
     const err = new Error(code) as Error & { code: string };
     err.code = code;
@@ -144,12 +146,18 @@ function makeDeps({ files, failRename, failUnlink, caseInsensitive = false, work
       if (failure != null) throw codeError(failure);
       trashed.push(dir);
     },
+    normalizeClip: async (path) => {
+      // Recorded before the failure check: the test asserts which clips the job attempted.
+      normalized.push(path);
+      const failure = failNormalize?.(path);
+      if (failure != null) throw codeError(failure);
+    },
     translate,
     caseInsensitive,
     sleep: async () => undefined,
   };
 
-  return { deps, store, removed, trashed };
+  return { deps, store, removed, trashed, normalized };
 }
 
 const allFiles = [sourcePath, projectPath, mergedPath, clip1, clip2];
@@ -235,6 +243,95 @@ describe('executePatchFinish', () => {
     const reportedPaths = cutReport.results.map((result) => normalizePath(result.path));
     expect(reportedPaths).not.toContain(normalizePath(sourcePath));
     expect(reportedPaths).not.toContain(normalizePath(projectPath));
+  });
+
+  it('re-muxes the kept cut results before moving them when the option is on', async () => {
+    const { deps, store, normalized } = makeDeps({ files: Object.fromEntries(allFiles.map((path) => [path, path])) });
+    const report = await executePatchFinish({
+      params: {
+        sourcePath,
+        workRoot: '/work',
+        projectFilePath: projectPath,
+        mode: 'cut',
+        options: {
+          ...defaultPatchFinishCutOptions, source: 'keep', clips: 'finished', mergedResult: 'keep', projectFile: 'keep', normalizeClipsForMerge: true,
+        },
+      },
+      preview: { ...makePreview({ files: allFiles }), mode: 'cut' },
+      deps,
+    });
+
+    expect(report.ok).toBe(true);
+    expect(normalized).toStrictEqual([clip1, clip2]);
+    expect(store.has(normalizePath(join(dirs.finishedClipsDir, 'a-1.mp4')))).toBe(true);
+    expect(store.has(normalizePath(join(dirs.finishedClipsDir, 'a-2.mp4')))).toBe(true);
+  });
+
+  it('does not re-mux when the choice reached the skip workflow', async () => {
+    const { deps, normalized } = makeDeps({ files: Object.fromEntries(allFiles.map((path) => [path, path])) });
+    const report = await executePatchFinish({
+      params: {
+        sourcePath,
+        workRoot: '/work',
+        projectFilePath: projectPath,
+        mode: 'cut',
+        // `Shift+F` never offers the option, but a stale / hand-edited config could carry it.
+        flow: 'keepSource',
+        options: {
+          ...defaultPatchFinishCutOptions, source: 'skip', clips: 'finished', mergedResult: 'keep', projectFile: 'keep', normalizeClipsForMerge: true,
+        },
+      },
+      preview: { ...makePreview({ files: allFiles }), mode: 'cut' },
+      deps,
+    });
+
+    expect(report.ok).toBe(true);
+    expect(normalized).toStrictEqual([]);
+  });
+
+  it('leaves the clips untouched when the merge-ready option is off', async () => {
+    const { deps, normalized } = makeDeps({ files: Object.fromEntries(allFiles.map((path) => [path, path])) });
+    const report = await executePatchFinish({
+      params: {
+        sourcePath,
+        workRoot: '/work',
+        projectFilePath: projectPath,
+        mode: 'cut',
+        options: { ...defaultPatchFinishCutOptions, source: 'keep', clips: 'finished', mergedResult: 'keep', projectFile: 'keep' },
+      },
+      preview: { ...makePreview({ files: allFiles }), mode: 'cut' },
+      deps,
+    });
+
+    expect(report.ok).toBe(true);
+    expect(normalized).toStrictEqual([]);
+  });
+
+  it('stops the job and reports the clip when its re-mux fails', async () => {
+    const { deps, store, normalized } = makeDeps({
+      files: Object.fromEntries(allFiles.map((path) => [path, path])),
+      failNormalize: (path) => (path === clip1 ? 'EIO' : undefined),
+    });
+    const report = await executePatchFinish({
+      params: {
+        sourcePath,
+        workRoot: '/work',
+        projectFilePath: projectPath,
+        mode: 'cut',
+        options: {
+          ...defaultPatchFinishCutOptions, source: 'keep', clips: 'finished', mergedResult: 'keep', projectFile: 'keep', normalizeClipsForMerge: true,
+        },
+      },
+      preview: { ...makePreview({ files: allFiles }), mode: 'cut' },
+      deps,
+    });
+
+    expect(report.ok).toBe(false);
+    expect(normalized).toStrictEqual([clip1]);
+    expect(report.failed.map((entry) => entry.path)).toStrictEqual([clip1]);
+    // The second clip was neither re-muxed nor moved.
+    expect(store.has(normalizePath(clip2))).toBe(true);
+    expect(store.has(normalizePath(join(dirs.finishedClipsDir, 'a-2.mp4')))).toBe(false);
   });
 
   it('moves the cut result project files with their videos and deletes them with them', async () => {

@@ -13,7 +13,7 @@ code around it.
 */
 
 /** Every notice the user can silence, in the order the settings list shows them. */
-export const patchNoticeIds = ['exportFinished', 'finishSummary'] as const;
+export const patchNoticeIds = ['exportFinished', 'finishSummaryCut', 'finishSummaryMerge', 'finishSummarySkip'] as const;
 
 /** The id of a suppressible notice. */
 export type PatchNoticeId = (typeof patchNoticeIds)[number];
@@ -22,13 +22,29 @@ export type PatchNoticeId = (typeof patchNoticeIds)[number];
 export const patchNoticeExportFinished = 'exportFinished' satisfies PatchNoticeId;
 
 /**
-The summary shown after a finish job (`Shift+E`, "The job is finished").
+The summary after a cut-only finish (`Shift+E`, "The job is finished").
 
-Unlike the export-finished notice its "do not show this again" box starts ticked: the summary is
-the last step of a workflow the user already confirmed in the dialog, so a batch run would
-otherwise end every file with a click.
+A clean summary closes itself and its "do not show this again" box starts unticked: the summary is
+shown by default, and only a deliberate tick silences it. The three finish summaries are silenced
+independently.
 */
-export const patchNoticeFinishSummary = 'finishSummary' satisfies PatchNoticeId;
+export const patchNoticeFinishSummaryCut = 'finishSummaryCut' satisfies PatchNoticeId;
+
+/** The summary after a merge finish (`Shift+E` in the merged-result window). */
+export const patchNoticeFinishSummaryMerge = 'finishSummaryMerge' satisfies PatchNoticeId;
+
+/** The summary after a skipped source (`Shift+F`). */
+export const patchNoticeFinishSummarySkip = 'finishSummarySkip' satisfies PatchNoticeId;
+
+/** The three independently suppressible finish summaries. */
+export type PatchFinishSummaryNoticeId = typeof patchNoticeFinishSummaryCut | typeof patchNoticeFinishSummaryMerge | typeof patchNoticeFinishSummarySkip;
+
+/**
+The id an older build stored for the one finish summary. It is no longer a valid notice id;
+`migrateSuppressedNotices` expands it to the three current ones so a user who silenced the
+summary keeps that choice.
+*/
+const legacyFinishSummaryNoticeId = 'finishSummary';
 
 /** Is this notice silenced? */
 export function isNoticeSuppressed(suppressed: readonly string[], id: PatchNoticeId) {
@@ -59,13 +75,32 @@ export function shouldShowExportFinishedNotice({ suppressed, hasWarnings }: { su
 }
 
 /**
-Should the finish summary be shown?
+Should this finish summary be shown?
 
 A job that did not fully succeed (or that carries a warning) is always reported: the user has to
-know which file was left behind. Only the clean "it worked" summary can be silenced, and its box
-starts ticked - see `patchNoticeFinishSummary`.
+know which file was left behind. Only the clean "it worked" summary can be silenced - see
+`patchNoticeFinishSummaryCut`. The caller decides what counts as a warning; the skip workflow's
+`no-record` is normal (`finishSummaryWarnings` in `features/patchFinish`).
 */
-export function shouldShowFinishSummaryNotice({ suppressed, ok, hasWarnings }: { suppressed: readonly string[], ok: boolean, hasWarnings: boolean }) {
+export function shouldShowFinishSummaryNotice({ suppressed, noticeId, ok, hasWarnings }: { suppressed: readonly string[], noticeId: PatchFinishSummaryNoticeId, ok: boolean, hasWarnings: boolean }) {
   if (!ok || hasWarnings) return true;
-  return !isNoticeSuppressed(suppressed, patchNoticeFinishSummary);
+  return !isNoticeSuppressed(suppressed, noticeId);
+}
+
+/**
+Expand the single `finishSummary` id an older build stored into the three current ids.
+
+The renderer passes unknown strings through unchanged, so a stale id must be replaced where the
+config is read - otherwise a user who silenced the summary would start seeing it again after the
+split. Other ids (and ids this build does not know yet) are kept as they are.
+*/
+export function migrateSuppressedNotices(suppressed: unknown): { ids: string[]; changed: boolean } {
+  if (!Array.isArray(suppressed)) return { ids: [], changed: false };
+  const ids = suppressed.filter((entry): entry is string => typeof entry === 'string');
+  const expanded = ids.flatMap((id) => (id === legacyFinishSummaryNoticeId
+    ? [patchNoticeFinishSummaryCut, patchNoticeFinishSummaryMerge, patchNoticeFinishSummarySkip]
+    : [id]));
+  const unique = [...new Set(expanded)];
+  const changed = unique.length !== ids.length || unique.some((id, index) => id !== ids[index]);
+  return { ids: unique, changed };
 }

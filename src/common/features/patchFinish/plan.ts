@@ -1,3 +1,4 @@
+import type { PatchFinishFlow } from './flow.js';
 import type { PatchFinishCutOptions, PatchFinishDiscardOptions, PatchFinishMergeOptions, PatchFinishMode, PatchFinishModeRequest, PatchFinishOptions } from './options.js';
 import type { PatchFinishPreview } from './preview.js';
 import { splitClipsByExportSelection } from './unselected.js';
@@ -18,6 +19,14 @@ export type PatchFinishSourceStep = 'finished' | 'skip' | 'detached' | 'keep';
 export type PatchFinishStep = | { kind: 'move-source'; target: 'finished' | 'skip' | 'detached' }
   | { kind: 'move-merged'; target: 'finished' | 'source' | 'source-rename' | 'detached' }
   | { kind: 'delete-merged' }
+  /**
+  Re-mux the kept cut results the way a merge does, so the batch merge accepts them (fork-owned).
+
+  Only planned for a cut job that keeps its results outside the work area, and only when the user
+  asked for it (`normalizeClipsForMerge`). Always runs before `move-clips`, so the result that
+  leaves is the re-muxed one.
+  */
+  | { kind: 'normalize-clips'; clipPaths?: string[] }
   /** `clipPaths` limits the step to this export's results; omitted it means every result (discard). */
   | { kind: 'move-clips'; target: 'detached' | 'finished' | 'source'; clipPaths?: string[] }
   /** Deletes this export's results (needs the merged-coverage proof, or a discard). */
@@ -229,7 +238,14 @@ export function movesProjectToStore(options: PatchFinishOptions) {
 }
 
 /** The ordered steps of the job. */
-export function buildFinishSteps({ mode, options, preview }: {
+export function buildFinishSteps({ flow = 'finish', mode, options, preview }: {
+  /**
+  Which workflow opened the job (fork-owned).
+
+  `Shift+F` (`keepSource`) never offers the merge-ready option, so it must not re-mux clips even
+  when the value reached its stored / hand-edited options. Everything else behaves as before.
+  */
+  flow?: PatchFinishFlow | undefined;
   mode: PatchFinishMode;
   options: PatchFinishOptions;
   preview: Pick<PatchFinishPreview, 'merged' | 'mergedInsideWorkArea' | 'clips' | 'selectedSegIds' | 'mergedCoversClips' | 'projectFile'>;
@@ -285,13 +301,21 @@ export function buildFinishSteps({ mode, options, preview }: {
     if (cutOptions.mergedResult === 'finished') steps.push({ kind: 'move-merged', target: 'finished' });
     else if (cutOptions.mergedResult === 'delete' && preview.mergedInsideWorkArea) steps.push({ kind: 'delete-merged' });
   }
-  if (cutOptions.clips !== 'keep' && selected.length > 0) steps.push({ kind: 'move-clips', target: cutOptions.clips, ...subsetPaths(selected) });
+  if (cutOptions.clips !== 'keep' && selected.length > 0) {
+    // A result that stays in the work area is not touched; the option is only offered when the
+    // results leave it, and only by the cut-result `Shift+E` dialog (see `features/patchMergeReady`).
+    // The same gate is repeated here so a stored / hand-edited value cannot re-mux a skip job.
+    if (flow !== 'keepSource' && cutOptions.normalizeClipsForMerge) steps.push({ kind: 'normalize-clips', ...subsetPaths(selected) });
+    steps.push({ kind: 'move-clips', target: cutOptions.clips, ...subsetPaths(selected) });
+  }
   if (cutOptions.deleteStaleClips && stale.length > 0) steps.push({ kind: 'delete-stale-clips', clipPaths: stale.map((clip) => clip.path) });
   return steps;
 }
 
 /** Everything that makes the chosen options unusable (the dialog disables Execute while non-empty). */
-export function getFinishOptionProblems({ mode, options, preview, workDirClearable, cutRenameBlocked }: {
+export function getFinishOptionProblems({ flow = 'finish', mode, options, preview, workDirClearable, cutRenameBlocked }: {
+  /** Which workflow opened the dialog; forwarded to `buildFinishSteps` so the steps match the job. */
+  flow?: PatchFinishFlow | undefined;
   mode: PatchFinishMode;
   options: PatchFinishOptions;
   preview: PatchFinishPreview;
@@ -327,7 +351,7 @@ export function getFinishOptionProblems({ mode, options, preview, workDirClearab
   // Renaming is part of the job, so a rule that cannot name the results blocks it: the user either
   // fixes the rule or turns the rename off (the reason is shown next to the rule itself).
   if (mode === 'cut' && cutRenameBlocked === true) problems.push('cut-rename-invalid');
-  if (buildFinishSteps({ mode, options, preview }).length === 0) problems.push('nothing-to-do');
+  if (buildFinishSteps({ flow, mode, options, preview }).length === 0) problems.push('nothing-to-do');
   return problems;
 }
 

@@ -1,3 +1,4 @@
+import type { PatchFinishFlow } from './flow.js';
 import type { PatchFinishMode, PatchFinishModeRequest } from './options.js';
 import type { CutRenamePlanEntry } from './cutRename.js';
 import type { PatchWorkDirEntry } from '../patchWork/index.js';
@@ -227,6 +228,14 @@ export interface PatchFinishJobParams {
   projectFilePath?: string | undefined;
   /** The mode the dialog showed (already resolved, never `auto`). */
   mode: PatchFinishMode;
+  /**
+  Which workflow opened the dialog (`Shift+E` vs `Shift+F`).
+
+  The plan needs it: the merge-ready re-mux is offered only by the cut-result `Shift+E` job, so a
+  skip job must not re-mux clips even when its stored options carry the flag. Optional for older
+  callers; the pure planner treats a missing flow as `finish`.
+  */
+  flow?: PatchFinishFlow | undefined;
   /** The chosen options, validated again by the main process. */
   options: unknown;
   /**

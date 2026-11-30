@@ -62,8 +62,15 @@ The "do not show this again" checkbox, plus the live state the caller reads afte
 
 The state is mirrored from the input on every change, so the value is still there once the popup
 has been removed from the DOM - reading the element at that point would race the close animation.
+
+`onChange` runs on every change as well: a dialog that closes on its own (a timer) must not lose the
+choice, and a box that starts unticked can write the setting immediately.
 */
-export function doNotShowAgainBox({ label, checked }: { label: string; checked: boolean }) {
+export function doNotShowAgainBox({ label, checked, onChange }: {
+  label: string;
+  checked: boolean;
+  onChange?: ((checked: boolean) => void) | undefined;
+}) {
   const state = { checked };
   const html = `<div style="margin-top:.8em;text-align:left"><label style="display:flex;gap:.45em;align-items:flex-start;cursor:pointer"><input id="${doNotShowAgainId}" type="checkbox"${checked ? ' checked' : ''} style="margin-top:.25em"/><span style="font-size:.9em;line-height:1.35">${escapeHtml(label)}</span></label></div>`;
 
@@ -74,7 +81,10 @@ export function doNotShowAgainBox({ label, checked }: { label: string; checked: 
       const input = popup.querySelector<HTMLInputElement>(`#${doNotShowAgainId}`);
       if (input == null) return;
       state.checked = input.checked;
-      input.addEventListener('change', () => { state.checked = input.checked; });
+      input.addEventListener('change', () => {
+        state.checked = input.checked;
+        onChange?.(input.checked);
+      });
     },
     isChecked: () => state.checked,
   };

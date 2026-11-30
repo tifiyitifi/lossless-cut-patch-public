@@ -29,7 +29,7 @@ import OutDirSelector from './OutDirSelector.js';
 import { useEntryMode } from '../features/patch/entryModeContext';
 import { usePatchConsole } from '../features/patchConsole/PatchConsoleProvider';
 // patch: the silenced notices live in the patch shell (features/patchNotice).
-import { patchNoticeExportFinished, patchNoticeFinishSummary } from '../../../common/features/patchNotice';
+import { patchNoticeExportFinished, patchNoticeFinishSummaryCut, patchNoticeFinishSummaryMerge, patchNoticeFinishSummarySkip } from '../../../common/features/patchNotice';
 import { usePatchNotice } from '../features/patchNotice/PatchNoticeProvider';
 // patch: the permanent-delete confirmation is a working-directory setting (features/patchWork).
 import { usePatchWork } from '../features/patchWork/PatchWorkProvider';
@@ -766,15 +766,27 @@ function Settings({
               <div style={detailsStyle}>
                 {t('The summary shown after the finish job. A job that did not fully succeed is always reported.')}
               </div>
+              <div style={detailsStyle}>
+                {t('A job that reports a warning always shows its summary.')}
+              </div>
             </KeyCell>
             <td>
-              <Switch
-                checked={!patchNoticeInPatchMode.isSuppressed(patchNoticeFinishSummary)}
-                onCheckedChange={(v) => {
-                  if (v) patchNoticeInPatchMode.unsuppress(patchNoticeFinishSummary);
-                  else patchNoticeInPatchMode.suppress(patchNoticeFinishSummary);
-                }}
-              />
+              {([
+                [patchNoticeFinishSummaryCut, t('Cut results')],
+                [patchNoticeFinishSummaryMerge, t('Merged result')],
+                [patchNoticeFinishSummarySkip, t('Skipped source')],
+              ] as const).map(([id, label]) => (
+                <div key={id} style={{ display: 'flex', gap: '.5em', alignItems: 'center', marginTop: '.2em' }}>
+                  <Switch
+                    checked={!patchNoticeInPatchMode.isSuppressed(id)}
+                    onCheckedChange={(v) => {
+                      if (v) patchNoticeInPatchMode.unsuppress(id);
+                      else patchNoticeInPatchMode.suppress(id);
+                    }}
+                  />
+                  <span>{label}</span>
+                </div>
+              ))}
             </td>
           </Row>
         )}

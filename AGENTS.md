@@ -74,6 +74,11 @@ LosslessCut — Electron + React + TypeScript FFmpeg GUI. Main process (`src/mai
   git push public squash-release:refs/heads/squash-release # triggers release-win.yml
   ```
   CI tags `v<package.json version>` at the pushed commit and publishes a GitHub release with the two Windows archives and `SHA256SUMS.txt`. Bump the version first; a tag that already exists makes the run a no-op.
+- Local runner: `script/release-publish.ps1` performs the whole sequence (preflight → version bump → `yarn ci` → privacy gate → release commit → dev push → squash on the public tip → `squash-only` → public `main` → `squash-release` → optional `-Watch`). Write `versions/<version>.md` first; it refuses to start without valid `## English` / `## 中文` sections and at least one bullet in each. Use `-DryRun` before a real run, `-Bump fix|feature` to derive the next two-digit patch version (`-Version` after an upstream merge, where the current version is not in the patch format), and `-Watch` to verify the tag, the release, the versioned asset names and the latest release and to write `ai-tmp/release-<version>.json`. Every network step retries; a push that reports a failure after the server applied it is verified before retrying. `--no-verify` is only applied automatically for an empty public baseline whose flagged paths are byte-identical to `upstream/master`. The manual commands above remain the fallback.
+  ```powershell
+  pwsh -NoProfile -File script/release-publish.ps1 -Bump fix -Headline "<headline>" -DryRun
+  pwsh -NoProfile -File script/release-publish.ps1 -Bump fix -Headline "<headline>" -Watch
+  ```
 - `build.yml`'s `v*` tag trigger and the release-published trigger of `website-release-deploy.yml` are guarded in the fork, so a release only builds the Windows x64 packages and never starts the upstream full-platform build or the website deploy. Do not re-enable them for a fork release.
 
 ## Architecture

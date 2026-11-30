@@ -225,6 +225,74 @@ describe('buildFinishSteps', () => {
   });
 });
 
+describe('merge-ready cut results', () => {
+  const base: PatchFinishCutOptions = {
+    ...defaultPatchFinishCutOptions,
+    source: 'keep',
+    projectFile: 'keep',
+    mergedResult: 'keep',
+    clips: 'finished',
+  };
+
+  it('adds no step while the option is off (the default)', () => {
+    expect(buildFinishSteps({ mode: 'cut', options: base, preview: preview() })).toStrictEqual([
+      { kind: 'move-clips', target: 'finished' },
+    ]);
+  });
+
+  it('re-muxes the kept results before moving them when the option is on', () => {
+    expect(buildFinishSteps({ mode: 'cut', options: { ...base, normalizeClipsForMerge: true }, preview: preview() })).toStrictEqual([
+      { kind: 'normalize-clips' },
+      { kind: 'move-clips', target: 'finished' },
+    ]);
+  });
+
+  it('never re-muxes results that stay in the work area', () => {
+    expect(buildFinishSteps({
+      mode: 'cut',
+      options: { ...base, clips: 'keep', normalizeClipsForMerge: true },
+      preview: preview(),
+    })).toStrictEqual([]);
+  });
+
+  it('never re-muxes a skip job, even when its stored options carry the choice', () => {
+    // `Shift+F` does not offer the option; a value that reached its own option slot must not make
+    // the skip job re-mux clips the dialog never mentioned.
+    expect(buildFinishSteps({
+      flow: 'keepSource',
+      mode: 'cut',
+      options: { ...base, normalizeClipsForMerge: true },
+      preview: preview(),
+    })).toStrictEqual([{ kind: 'move-clips', target: 'finished' }]);
+  });
+
+  it('limits the step to this export\'s results when earlier passes left some', () => {
+    const clip1 = 'C:/work/.losslesscut_work/clips/a-1.mp4';
+    const clip2 = 'C:/work/.losslesscut_work/clips/a-2.mp4';
+    const staleClip = 'C:/work/.losslesscut_work/clips/old-1.mp4';
+    const stale = preview({
+      clips: [
+        { path: clip1, size: 40, mtimeMs: 100, segId: 'a' },
+        { path: clip2, size: 50, mtimeMs: 110, segId: 'b' },
+        { path: staleClip, size: 30, mtimeMs: 90, segId: 'old' },
+      ],
+      selectedSegIds: ['a', 'b'],
+    });
+    expect(buildFinishSteps({ mode: 'cut', options: { ...base, normalizeClipsForMerge: true }, preview: stale })).toStrictEqual([
+      { kind: 'normalize-clips', clipPaths: [clip1, clip2] },
+      { kind: 'move-clips', target: 'finished', clipPaths: [clip1, clip2] },
+      { kind: 'delete-stale-clips', clipPaths: [staleClip] },
+    ]);
+  });
+
+  it('reads the stored choice and defaults it off', () => {
+    expect(defaultPatchFinishCutOptions.normalizeClipsForMerge).toBe(false);
+    expect(parsePatchFinishCutOptions({}).normalizeClipsForMerge).toBe(false);
+    expect(parsePatchFinishCutOptions({ normalizeClipsForMerge: 'yes' }).normalizeClipsForMerge).toBe(false);
+    expect(parsePatchFinishCutOptions({ normalizeClipsForMerge: true }).normalizeClipsForMerge).toBe(true);
+  });
+});
+
 describe('finish options', () => {
   it('flags what makes the job unusable', () => {
     expect(getFinishOptionProblems({ mode: 'merge', options: defaultPatchFinishMergeOptions, preview: preview() })).toStrictEqual([]);
@@ -388,6 +456,7 @@ describe('option parsers', () => {
         next: 'none',
         workDir: 'keep',
         cutRename: defaultPatchFinishCutOptions.cutRename,
+        normalizeClipsForMerge: false,
       });
     expect(parsePatchFinishMergeOptions({ source: 'skip' }).source).toBe('skip');
     expect(parsePatchFinishCutOptions({ source: 'skip' }).source).toBe('skip');

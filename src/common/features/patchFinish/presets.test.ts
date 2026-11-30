@@ -64,6 +64,15 @@ describe('resolvePresetOptions', () => {
     });
   });
 
+  it('leaves the independent merge-ready choice out of the preset identity', () => {
+    // It is a toggle the user owns, like the rename rule: a preset keeps it and still matches.
+    const options = cutOptions({ normalizeClipsForMerge: true });
+    expect(resolvePresetOptions({ preset: 'one-video', mode: 'cut', options, mergedCoversClips: true })).toMatchObject({
+      normalizeClipsForMerge: true,
+    });
+    expect(resolveFinishPreset({ mode: 'cut', options, mergedCoversClips: true })).toBe('one-video');
+  });
+
   it('keeps the cut results aside instead of deleting them when the merge does not cover them', () => {
     expect(resolvePresetOptions({ preset: 'one-video', mode: 'merge', options: mergeOptions(), mergedCoversClips: false })).toMatchObject({ clips: 'detached' });
     expect(resolvePresetOptions({ preset: 'archive', mode: 'merge', options: mergeOptions(), mergedCoversClips: false })).toMatchObject({ clips: 'detached' });
